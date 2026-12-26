@@ -114,6 +114,11 @@ AimState::AimState() : player(0), flags(0)
     zero3(cameraPos); zero3(cameraRot); zero3(weaponPos); zero3(weaponRot);
 }
 
+TvAimEvent::TvAimEvent() : player(-1), rootNetId(0), projectileId(0)
+{
+    for (int k = 0; k < 3; ++k)
+        eye[k] = point[k] = 0.0f;
+}
 WeaponFireEvent::WeaponFireEvent() : shooter(-1), rootNetId(0), rounds(0)
 {
     zero3(origin); zero3(velocity);
@@ -925,6 +930,18 @@ void encodeWeaponFire(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, co
     w.finish();
 }
 
+void encodeTvAim(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const TvAimEvent& e)
+{
+    Writer w(out);
+    beginEvent(w, EvTvAim, seq, tick);
+    w.i16(e.player);
+    w.u32(e.rootNetId);
+    w.u32(e.projectileId);
+    writeVec3(w, e.eye);
+    writeVec3(w, e.point);
+    w.finish();
+}
+
 void encodeWeapons(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, uint8_t player,
                    const std::vector<WeaponSlot>& slots)
 {
@@ -1176,7 +1193,7 @@ bool parseCommand(uint16_t type, const uint8_t* p, size_t n, Command& out, std::
         const uint8_t s = out.target;
         const bool eventStream = s == StreamDamageEvents || s == StreamProjectileEvents ||
                                  s == StreamWeaponFireEvents || s == StreamWeaponEvents || s == StreamProjectileReplay ||
-                                 s == StreamServerHealth || s == StreamVoteBallots;
+                                 s == StreamServerHealth || s == StreamVoteBallots || s == StreamTvAim;
         if (s != StreamPlayers && s != StreamVehicles && s != StreamProjectiles && s != StreamGame && s != StreamAim &&
             !eventStream)
             return bad(badValue, "unknown stream");

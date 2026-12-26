@@ -59,7 +59,7 @@ EV_VEHICLE_DESTROYED, EV_CONTROL_POINT, EV_CHAT, EV_PROJECTILE_FIRED = 0x120F, 0
 EV_PROJECTILE_HIT, EV_KICK, EV_BAN, EV_BOT = 0x1213, 0x1214, 0x1215, 0x1216
 EV_WEAPON_FIRE, EV_WEAPONS, EV_PROJECTILE_COLLISION, EV_PROJECTILE_TRACE = 0x1217, 0x1218, 0x1219, 0x121A
 EV_VOTE_RESULT, EV_SCRIPT_FINISHED, EV_SCRIPT_EVENT, EV_SERVER_HEALTH = 0x121B, 0x121C, 0x121D, 0x121E
-EV_PLAYER_CONNECTIONS, EV_VOTE_BALLOT = 0x121F, 0x1220
+EV_PLAYER_CONNECTIONS, EV_VOTE_BALLOT, EV_TV_AIM = 0x121F, 0x1220, 0x1221
 CMD_CONSOLE, CMD_SAY, CMD_TELEPORT, CMD_SET_HEALTH, CMD_KILL_PLAYER = 0x1301, 0x1302, 0x1303, 0x1304, 0x1305
 CMD_SET_TEAM, CMD_SET_SCORE, CMD_RANK, CMD_MEDAL, CMD_GAME_EVENT = 0x1306, 0x1307, 0x1308, 0x1309, 0x130A
 CMD_HUD_EVENT, CMD_KICK, CMD_BAN, CMD_MAP, CMD_LIST_OBJECTS = 0x130B, 0x130C, 0x130D, 0x130E, 0x130F
@@ -74,7 +74,7 @@ PING, PONG, ERROR = 0x1501, 0x1502, 0xFFFF
 
 NAMES = {v: k for k, v in list(globals().items()) if isinstance(v, int) and k.isupper() and 0x1000 <= v <= 0xFFFF
          and k not in ("VERSION",)}
-EVENT_TYPES = range(0x1201, 0x1221)
+EVENT_TYPES = range(0x1201, 0x1222)
 CAP_CONSOLE, CAP_OBJECTS, CAP_IDENTITY, CAP_SCRIPTS, CAP_SEAT_PREFERENCE, CAP_SET_COLLISION = 1, 2, 4, 8, 16, 32
 CAP_SERVER_HEALTH, CAP_RESYNC_CLIENT = 64, 128
 HEALTH_STEPPED, HEALTH_HOST_VALID, HEALTH_LEVEL_LOAD = 1, 2, 4
@@ -83,7 +83,7 @@ VOTE_OUTCOMES = {1: "passed", 2: "failed", 3: "cancelled", 4: "level unload", 5:
 VOTE_CHOICES = {0: "no longer counts", 1: "yes", 2: "no"}
 
 STREAMS = {"players": 1, "vehicles": 2, "projectiles": 3, "game": 4, "aim": 5, "damage": 16, "projectile-events": 17,
-           "fire": 18, "weapons": 19, "replay": 20, "health": 21, "ballots": 22}
+           "fire": 18, "weapons": 19, "replay": 20, "health": 21, "ballots": 22, "tv-aim": 23}
 COLLISION_TERRAIN, COLLISION_OBJECT = 0, 1
 COLLISION_ROOT, COLLISION_SOLDIER, COLLISION_REWOUND = 1, 2, 4
 TRACE_CUT, TRACE_COLLIDED = 1, 2
@@ -335,6 +335,8 @@ def decode(t, payload):
         elif t == EV_WEAPON_FIRE:
             m.update(shooter=r.i16(), root_net=r.u32(), weapon=r.s(), projectile=r.s(), rounds=r.u8(),
                      origin=r.vec3(), velocity=r.vec3())
+        elif t == EV_TV_AIM:
+            m.update(player=r.i16(), root_net=r.u32(), projectile=r.u32(), eye=r.vec3(), point=r.vec3())
         elif t == EV_WEAPONS:
             m.update(player=r.u8())
             m["slots"] = [(r.u8(), r.s()) for _ in range(r.u8())]
@@ -689,6 +691,8 @@ def golden_samples():
     s["cmd_set_control_point_team"] = (CMD_SET_CONTROL_POINT_TEAM, p_set_control_point_team(41, REF_CONSOLE, 812, 2))
     s["cmd_subscribe_ballots"] = (SUBSCRIBE, p_subscribe(42, 22, 0))
     s["cmd_start_client_vote"] = (CMD_START_CLIENT_VOTE, p_start_client_vote(43, "Load layout §X?", 30, 0, (3, 7, 0, 255)))
+    s["cmd_subscribe_tv_aim"] = (SUBSCRIBE, p_subscribe(44, 23, 0))
+    s["ev_tv_aim"] = (EV_TV_AIM, ev(34).i16(7).u32(1819).u32(1852).vec3((210.5, 199.25, -112.0)).vec3((260.0, 180.5, -40.75)).b)
     s["ev_vote_ballot"] = (EV_VOTE_BALLOT, ev(32).u32(43).u8(7).u8(1).b)
     s["ev_server_health"] = (EV_SERVER_HEALTH, ev(30).u16(300).u32(10000123).u8(HEALTH_HOST_VALID).u32(33334).u32(34100)
                              .u32(61234).u16(1).u16(1).u32(310).u32(1250).u32(4800).u32(350).u32(900).u32(12).u32(0)
@@ -1521,7 +1525,7 @@ def scenario_vote(lst, args):
 
 def scenario_clientvote(lst, args):
     """A vote the client decides (docs/admin-channel.md "Server votes", draft): stream 22 is accepted (an unknown
-    stream, 23, is Error 7 and keeps the link, which is what an older module answers for 22), StartClientVote's value
+    stream, 24, is Error 7 and keeps the link, which is what an older module answers for 22), StartClientVote's value
     checks (Error 7), and with no human player Error 6 for everyone and for a list, and CancelVote Error 6. With a
     human on a team (--vote-voters, comma-separated player ids, or empty for everyone) it runs the vote for
     --vote-seconds and prints every VoteBallot and the VoteResult (outcome 5, time up; the module posts no result
@@ -1531,8 +1535,8 @@ def scenario_clientvote(lst, args):
     rq = link.next_request
     if args.vote_delay > 0:
         link.pump(args.vote_delay)
-    r = link.request(SUBSCRIBE, p_subscribe(rq(), 23, 0))
-    c.check(r["name"] == "ERROR" and r["code"] == ERR_INVALID, "Subscribe stream 23 (unknown) -> Error 7")
+    r = link.request(SUBSCRIBE, p_subscribe(rq(), 24, 0))
+    c.check(r["name"] == "ERROR" and r["code"] == ERR_INVALID, "Subscribe stream 24 (unknown) -> Error 7")
     r = link.request(SUBSCRIBE, p_subscribe(rq(), STREAMS["ballots"], 0))
     c.check(r["name"] == "OK", "Subscribe stream 22 (ballots) -> %s" % r["name"])
     r = link.request(CMD_START_CLIENT_VOTE, p_start_client_vote(rq(), "q", 30, 0, (3, 3)))
@@ -2603,6 +2607,55 @@ def scenario_viewer(lst, args):
     return c.summary("viewer")
 
 
+def scenario_tvaim(lst, args):
+    """TvAim (stream 23) against a gunner who steers TV missiles (serverext_client.py --scenario tv, or a client):
+    none arrives before the subscription, each names a missile that flies, and the missile turns towards the ray."""
+    c = Checks()
+    link = lst.accept(args.accept_timeout)
+    rq = link.next_request
+    flights = {}   # projectile id -> {tick: (pos, rot)}
+
+    def on_frame(m):
+        if m["type"] == PROJECTILE_STREAM:
+            for p in m["projectiles"]:
+                flights.setdefault(p["id"], {})[m["tick"]] = (p["pos"], p["rot"])
+    link.on_frame = on_frame
+    r = link.request(SUBSCRIBE, p_subscribe(rq(), STREAMS["projectiles"], 30, args.tv_templates.split(",")))
+    c.check(r["name"] == "OK", "Subscribe projectiles -> %s" % r["name"])
+    r = link.request(SUBSCRIBE, p_subscribe(rq(), 23, 0, ["x"]))
+    c.check(r["name"] == "ERROR" and r["code"] == ERR_INVALID, "Subscribe TV aim with a filter -> Error 7")
+    link.pump(2.0)
+    c.check(not [m for m in link.events if m["type"] == EV_TV_AIM], "no TvAim before the subscription")
+    r = link.request(SUBSCRIBE, p_subscribe(rq(), STREAMS["tv-aim"], 0))
+    c.check(r["name"] == "OK", "Subscribe TV aim -> %s" % r["name"])
+    link.pump(args.seconds)
+    aims = [m for m in link.events if m["type"] == EV_TV_AIM]
+    flying = [a for a in aims if a["projectile"]]
+    c.check(bool(aims) and bool(flying), "TvAim events: %d, %d of them with a missile in flight, players %s" % (
+        len(aims), len(flying), sorted({a["player"] for a in aims})))
+    known = [a for a in flying if any(t in flights.get(a["projectile"], {}) for t in range(a["tick"] - 2, a["tick"] + 3))]
+    c.check(len(known) >= 0.9 * len(flying), "their missiles are in the projectile stream at that tick: %d of %d" % (len(known), len(flying)))
+    closer = total = 0
+    for a in known:
+        f = flights[a["projectile"]]
+        now, later = f.get(a["tick"] + 1), f.get(a["tick"] + 4)
+        if not now or not later:
+            continue
+        def off(sample):
+            to = tuple(q - p for q, p in zip(a["point"], sample[0]))
+            return angle_deg(to, forward(sample[1]))
+        if off(now) > 3.0:
+            total += 1
+            closer += off(later) < off(now)
+    c.check(total == 0 or closer >= 0.8 * total, "missiles more than 3 deg off the point turn towards it: %d of %d" % (closer, total))
+    r = link.request(UNSUBSCRIBE, W().u32(rq()).u8(STREAMS["tv-aim"]).b)
+    link.pump(0.2)
+    n = len([m for m in link.events if m["type"] == EV_TV_AIM])
+    link.pump(5.0)
+    c.check(r["name"] == "OK" and len([m for m in link.events if m["type"] == EV_TV_AIM]) == n, "none after Unsubscribe")
+    return c.summary("tvaim")
+
+
 def scenario_replay(lst, args):
     """The hit/miss replay (stream 20 and the lag in PlayerState) against tools/testclient/tvscan.py: a scripted
     gunner shooting TV missiles at a target's passes. Forces the server's lag compensation with
@@ -2858,7 +2911,7 @@ def main():
     ap.add_argument("--write-golden", default="", help="write the golden fixtures to this file and exit")
     ap.add_argument("--scenario", default="listen",
                     choices=["listen", "commands", "resync", "stall", "soak", "wrongkey", "wrongpin", "mapchange", "extras",
-                             "viewer", "replay", "vote", "r7", "script", "runscript", "scriptends", "seat",
+                             "viewer", "replay", "tvaim", "vote", "r7", "script", "runscript", "scriptends", "seat",
                              "collision", "health", "clientresync", "cpteam", "clientvote", "scriptobjects"])
     ap.add_argument("--fuzz", action="store_true")
     ap.add_argument("--fuzz-rounds", type=int, default=24)
@@ -2867,6 +2920,7 @@ def main():
     ap.add_argument("--accept-timeout", type=float, default=120.0)
     ap.add_argument("--sub", action="append", default=[], help="listen: stream[:rate], e.g. players:30, damage")
     ap.add_argument("--projectile-templates", default="ahe_z10_S8Launcher_Projectile,AHE_AH1Z_HydraLauncher_Projectile,agm114_hellfire_tv")
+    ap.add_argument("--tv-templates", default="agm114_hellfire_tv,hj8_tv", help="TV missile templates of scenario tvaim")
     ap.add_argument("--fire-templates", default="", help="comma-separated weapon or projectile templates for --sub fire (none: every launch)")
     ap.add_argument("--spawn-template", default="ahe_ah1z", help="commands: SpawnObject/DeleteObject template")
     ap.add_argument("--map-restart", action="store_true", help="commands: also run Map action 1 (round restart)")
@@ -2917,7 +2971,7 @@ def main():
         return {"listen": scenario_listen, "commands": scenario_commands, "resync": scenario_resync,
                 "stall": scenario_stall, "soak": scenario_soak, "wrongkey": scenario_wrongkey,
                 "wrongpin": scenario_wrongpin, "mapchange": scenario_mapchange,
-                "extras": scenario_extras, "viewer": scenario_viewer, "replay": scenario_replay,
+                "extras": scenario_extras, "viewer": scenario_viewer, "replay": scenario_replay, "tvaim": scenario_tvaim,
                 "vote": scenario_vote, "r7": scenario_r7, "script": scenario_script,
                 "runscript": scenario_runscript, "scriptends": scenario_scriptends, "scriptobjects": scenario_scriptobjects,
                 "seat": scenario_seat, "collision": scenario_collision, "clientresync": scenario_clientresync,

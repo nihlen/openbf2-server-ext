@@ -75,6 +75,7 @@ const size_t kMaxTraces = 64;             // ProjectileTrace flights recorded at
 const float kTraceCandidateRange = 1000.0f;   // vehicles this close at launch are sampled
 const float kTraceTargetRange = 150.0f;       // and kept as targets when they come this close
 const size_t kTraceTailSamples = 15;          // samples kept after the first collision
+const size_t kMaxTvAimsPerTick = 64;      // TvAim events; a client sends a few, more are dropped and counted
 const float kTickSeconds = 1.0f / 30.0f;
 const unsigned int kCachedObjectFlag = 0x20;
 const uint32_t kNoNetIdBase = 0x10000;
@@ -191,6 +192,7 @@ class Admin : public AdminChannel,
               public IServerExtension::IDamageObserver,
               public IServerExtension::IProjectileObserver,
               public IServerExtension::IProjectileCollisionObserver,
+              public IServerExtension::ITvAimObserver,
               public script::World
 {
 public:
@@ -199,7 +201,8 @@ public:
           m_server(0), m_system(0), m_console(0), m_templates(0), m_link(0), m_io(0), m_session(0), m_seq(0),
           m_tick(0), m_lastStatus(-2), m_lastBeginRound(-2), m_cpsScanned(false), m_lastCpScan(0), m_damageEvents(false),
           m_projectileEvents(false), m_fireEvents(false), m_weaponEvents(false), m_healthEvents(false),
-          m_ballotEvents(false), m_firesDropped(0), m_replay(false),
+          m_ballotEvents(false), m_firesDropped(0), m_tvAimEvents(false), m_tvAimsThisTick(0), m_tvAimsDropped(0),
+          m_replay(false),
           m_collisionsThisTick(0), m_collisionsDropped(0), m_tracesSent(0), m_tracesSkipped(0), m_r4(false),
           m_voteHook(false), m_voteRequest(0), m_voteReposts(0), m_selfPost(-1), m_selfSeen(false),
           m_scripts(this), m_scriptEventsDropped(0), m_seatPrefCount(0), m_seatDelays(0), m_seatProbes(0),
@@ -262,17 +265,19 @@ public:
         const bool damageOk = m_ext->addDamageObserver(this);
         const bool projectileOk = m_ext->addProjectileObserver(this);
         const bool collisionOk = m_ext->addProjectileCollisionObserver(this);
+        const bool tvAimOk = m_ext->addTvAimObserver(this);
         char buf[512];
         std::snprintf(buf, sizeof(buf),
                       "admin channel: protocol v%u, dial %s:%d, server id '%s', TLS %s, identity %d, console %d, objects %d, "
                       "scripts %d (API %u), queue %d bytes; R4 1, status hook %d, unload hook %d, damage %d, projectile %d, "
-                      "collision %d, vote hook %d",
+                      "collision %d, TV aim %d, vote hook %d",
                       static_cast<unsigned>(kVersion), m_config.adminHost.c_str(), m_config.adminPort,
                       m_config.adminServerId.c_str(), m_config.adminTls ? "1.3 (pinned)" : "off (loopback test)",
                       m_config.adminIdentity() ? 1 : 0, m_config.adminAllowConsole ? 1 : 0,
                       m_config.adminAllowObjects ? 1 : 0, m_config.adminAllowScripts ? 1 : 0,
                       static_cast<unsigned>(script::kApiVersion), m_config.adminQueueBytes, statusOk ? 1 : 0,
-                      hudOk ? 1 : 0, damageOk ? 1 : 0, projectileOk ? 1 : 0, collisionOk ? 1 : 0, m_voteHook ? 1 : 0);
+                      hudOk ? 1 : 0, damageOk ? 1 : 0, projectileOk ? 1 : 0, collisionOk ? 1 : 0,
+                      tvAimOk ? 1 : 0, m_voteHook ? 1 : 0);
         m_describe = buf;
         return true;
     }
@@ -286,6 +291,7 @@ public:
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         m_tick = tick;
         m_collisionsThisTick = 0;
+        m_tvAimsThisTick = 0;
         processCommands();
         if (!m_resyncStatics.empty())   // with or without a link: a resync that has begun is finished
             sendResyncStatics();
@@ -741,12 +747,13 @@ private:
     {
         const double seconds = kStatsPeriodTicks / 30.0;
         const script::Stats scripts = m_scripts.takeStats();
-        logf("tick %lu: admin: session %u, events %llu sent %llu dropped, commands %llu; B/s events %.0f (fire %.0f) replies %.0f players %.0f vehicles %.0f projectiles %.0f game %.0f aim %.0f; fires dropped %llu; collisions dropped %llu, traces %llu sent %llu not traced; scripts %u running, %llu calls, CPU (us) %.1f per call, %llu worst tick, %llu log lines and %llu events dropped; admin cost (us) p50 %.0f p99 %.0f max %.0f",
+        logf("tick %lu: admin: session %u, events %llu sent %llu dropped, commands %llu; B/s events %.0f (fire %.0f) replies %.0f players %.0f vehicles %.0f projectiles %.0f game %.0f aim %.0f; fires dropped %llu; TV aims dropped %llu; collisions dropped %llu, traces %llu sent %llu not traced; scripts %u running, %llu calls, CPU (us) %.1f per call, %llu worst tick, %llu log lines and %llu events dropped; admin cost (us) p50 %.0f p99 %.0f max %.0f",
              m_tick, m_session, static_cast<unsigned long long>(m_eventsSent), static_cast<unsigned long long>(m_eventsDropped),
              static_cast<unsigned long long>(m_commands), m_bytes[CatEvents] / seconds, m_bytes[CatFire] / seconds,
              m_bytes[CatReplies] / seconds, m_bytes[CatPlayers] / seconds, m_bytes[CatVehicles] / seconds,
              m_bytes[CatProjectiles] / seconds, m_bytes[CatGame] / seconds, m_bytes[CatAim] / seconds,
-             static_cast<unsigned long long>(m_firesDropped), static_cast<unsigned long long>(m_collisionsDropped),
+             static_cast<unsigned long long>(m_firesDropped), static_cast<unsigned long long>(m_tvAimsDropped),
+             static_cast<unsigned long long>(m_collisionsDropped),
              static_cast<unsigned long long>(m_tracesSent), static_cast<unsigned long long>(m_tracesSkipped),
              static_cast<unsigned>(m_scripts.count()), static_cast<unsigned long long>(scripts.calls),
              scripts.calls ? static_cast<double>(scripts.totalUs) / scripts.calls : 0.0,
@@ -760,6 +767,7 @@ private:
         m_seatDelays = m_seatProbes = 0;
         m_scriptEventsDropped = 0;
         m_firesDropped = 0;
+        m_tvAimsDropped = 0;
         m_collisionsDropped = m_tracesSent = m_tracesSkipped = 0;
         for (int i = 0; i < kCategories; ++i)
             m_bytes[i] = 0;
@@ -1107,6 +1115,7 @@ private:
         for (int i = 0; i <= StreamAim; ++i)
             m_streams[i] = StreamSub();
         m_damageEvents = m_projectileEvents = m_fireEvents = m_weaponEvents = m_healthEvents = m_ballotEvents = false;
+        m_tvAimEvents = false;
         for (int i = 0; i < 256; ++i)
             m_connections[i].reset();
         m_projectileEventFilters.clear();
@@ -1686,6 +1695,45 @@ private:
             placeOf(weapon, a.weaponPos, a.weaponRot);
             a.flags |= kAimWeapon;
         }
+    }
+
+    // A TV gunner's aim as it reached the server, from a client's event or the bot channel. A client chooses the
+    // numbers: what is no direction is not passed on, and only so many a tick are.
+    virtual void onTvAim(const IServerExtension::TvAimInfo& a)
+    {
+        if (!m_session || !m_tvAimEvents || !a.player)
+            return;
+        const int id = a.player->getId();
+        float apart = 0.0f;
+        for (int k = 0; k < 3; ++k)
+        {
+            if (!std::isfinite(a.start[k]) || !std::isfinite(a.end[k]))
+                return;
+            apart += std::fabs(a.end[k] - a.start[k]);
+        }
+        if (id < 0 || id > 255 || !(apart > 0.0f))
+            return;
+        if (m_tvAimsThisTick >= kMaxTvAimsPerTick)
+        {
+            ++m_tvAimsDropped;
+            return;
+        }
+        ++m_tvAimsThisTick;
+        TvAimEvent e;
+        e.player = static_cast<int16_t>(id);
+        e.rootNetId = netIdOf(rootOf(a.weapon));
+        e.projectileId = a.projectile ? wireIdOf(a.projectile) : 0;
+        copyRaw(e.eye, a.start);
+        copyRaw(e.point, a.end);
+        std::vector<uint8_t> f;
+        encodeTvAim(f, ++m_seq, tickNumber(), e);
+        event(f);
+    }
+
+    static void copyRaw(float out[3], const float in[3])
+    {
+        for (int k = 0; k < 3; ++k)
+            out[k] = in[k];
     }
 
     // Runs inside the fire path: adds the launch to this tick's WeaponFire for its shooter and weapon.
@@ -2954,6 +3002,8 @@ private:
             m_healthEvents = true;
         else if (c.target == StreamVoteBallots)
             m_ballotEvents = true;
+        else if (c.target == StreamTvAim)
+            m_tvAimEvents = true;
         else
         {
             StreamSub& s = m_streams[c.target];
@@ -3000,6 +3050,8 @@ private:
         }
         else if (c.target == StreamVoteBallots)
             m_ballotEvents = false;
+        else if (c.target == StreamTvAim)
+            m_tvAimEvents = false;
         else if (c.target >= StreamPlayers && c.target <= StreamAim)
             m_streams[c.target] = StreamSub();
         else
@@ -3600,6 +3652,9 @@ private:
     std::vector<std::string> m_fireFilters;   // lowered; empty: every launch
     std::vector<PendingFire> m_fires;
     uint64_t m_firesDropped;
+    bool m_tvAimEvents;
+    size_t m_tvAimsThisTick;
+    uint64_t m_tvAimsDropped;
     WeaponTrack m_weaponTracks[256];
     std::vector<AimState> m_aims;
     bool m_replay;                              // stream 20

@@ -53,7 +53,7 @@ enum Type : uint16_t
     EvProjectileHit = 0x1213, EvKick = 0x1214, EvBan = 0x1215, EvBot = 0x1216,
     EvWeaponFire = 0x1217, EvWeapons = 0x1218, EvProjectileCollision = 0x1219, EvProjectileTrace = 0x121A,
     EvVoteResult = 0x121B, EvScriptFinished = 0x121C, EvScriptEvent = 0x121D, EvServerHealth = 0x121E,
-    EvPlayerConnections = 0x121F, EvVoteBallot = 0x1220,
+    EvPlayerConnections = 0x121F, EvVoteBallot = 0x1220, EvTvAim = 0x1221,
     // commands
     CmdConsole = 0x1301, CmdSay = 0x1302, CmdTeleport = 0x1303, CmdSetHealth = 0x1304, CmdKillPlayer = 0x1305,
     CmdSetTeam = 0x1306, CmdSetScore = 0x1307, CmdRank = 0x1308, CmdMedal = 0x1309, CmdGameEvent = 0x130A,
@@ -94,7 +94,8 @@ enum Stream : uint8_t
     StreamPlayers = 1, StreamVehicles = 2, StreamProjectiles = 3, StreamGame = 4, StreamAim = 5,
     StreamDamageEvents = 16, StreamProjectileEvents = 17, StreamWeaponFireEvents = 18, StreamWeaponEvents = 19,
     StreamProjectileReplay = 20, StreamServerHealth = 21,
-    StreamVoteBallots = 22   // VoteBallot; its Ok also means StartClientVote exists (docs/admin-channel.md "Server votes")
+    StreamVoteBallots = 22,  // VoteBallot; its Ok also means StartClientVote exists (docs/admin-channel.md "Server votes")
+    StreamTvAim = 23
 };
 
 // ObjectRef kinds.
@@ -410,6 +411,16 @@ struct WeaponFireEvent
     WeaponFireEvent();
 };
 
+// One aim of a TV-guided weapon as the server received it (docs/admin-channel.md "TvAim").
+struct TvAimEvent
+{
+    int16_t player;
+    uint32_t rootNetId;      // the vehicle the weapon is on
+    uint32_t projectileId;   // its missile in flight, as in ProjectileState; 0 before the launch
+    float eye[3], point[3];
+    TvAimEvent();
+};
+
 void encodeGameStateEvent(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const GameState& g, uint8_t previous);
 void encodeRoundStart(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const std::string& map,
                       const std::string& mode, const int32_t tickets[2]);
@@ -441,6 +452,7 @@ void encodeBan(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, uint8_t p
 void encodeBot(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, uint8_t player, uint8_t kind, uint8_t team,
                uint32_t connection);
 void encodeWeaponFire(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const WeaponFireEvent& e);
+void encodeTvAim(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const TvAimEvent& e);
 void encodeWeapons(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, uint8_t player,
                    const std::vector<WeaponSlot>& slots);
 // VoteResult. outcome: 1 passed, 2 failed, 3 cancelled by CancelVote, 4 cancelled by a level unload,

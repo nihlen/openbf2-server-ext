@@ -491,7 +491,7 @@ cleared wreck, or a vehicle waiting for its spawner).
 |---|---|
 | `u32` | request id |
 | `u8` | stream, below |
-| `u8` | rate, Hz, 1..30 (ignored for streams 16 to 22) |
+| `u8` | rate, Hz, 1..30 (ignored for streams 16 to 23) |
 | `u8` | filters F (at most 64) |
 | F × string | template names, 1-256 bytes each, compared without case |
 
@@ -509,6 +509,7 @@ cleared wreck, or a vehicle waiting for its spawner).
 | 20 | `ProjectileCollision` and `ProjectileTrace` events | at least one projectile template |
 | 21 | `ServerHealth` and `PlayerConnections` events | none |
 | 22 | `VoteBallot` events | none |
+| 23 | `TvAim` events | none |
 
 - Streams 1 to 5 are state streams with a rate. The module sends a frame every `round(30 / rate)` ticks.
 - Streams 16 to 20 switch on event types that are off by default because of their volume. Every hit is one
@@ -517,6 +518,8 @@ cleared wreck, or a vehicle waiting for its spawner).
   client which does not know the events never receives them.
 - Stream 22 switches on `VoteBallot`, one per ballot of a vote ([Server votes](#server-votes)). Off by default for
   the same reason. Its `Ok` also tells the client that the module has `StartClientVote`.
+- Stream 23 switches on `TvAim`, one per aim a TV gunner's client sends. An older module answers `Error` 7 and keeps
+  the link.
 - A new `Subscribe` for a stream replaces the old one.
 - Subscribing to stream 19 reports every player's weapons at once.
 
@@ -576,6 +579,7 @@ engine's script event with that id.
 | `0x121E` | ServerHealth | [Server health](#server-health); only while subscribed (stream 21) | the module's tick hook, the main thread's clocks and the host's `/proc` |
 | `0x121F` | PlayerConnections | [Server health](#server-health); only while subscribed (stream 21) | the engine's per-connection statistics |
 | `0x1220` | VoteBallot | `u32` request id of the vote, `u8` player, `u8` choice (1 yes, 2 no, 0 the ballot no longer counts); only while subscribed (stream 22) | [Server votes](#server-votes) |
+| `0x1221` | TvAim | below; only while subscribed (stream 23) | the engine's TV aim observer |
 
 Notes on single events:
 
@@ -667,6 +671,29 @@ Notes on single events:
   (`:1131-1160`).
 - The event's tick is the tick of the launch. The module sends it with its next tick's events.
 - At most 512 shooter-and-weapon aggregates per tick; more are dropped and counted in the module's stats line.
+
+**`TvAim`** (one per aim of a TV-guided weapon that reaches the server, 42 bytes with its sequence number and tick)
+
+| Type | Field |
+|---|---|
+| `i16` | player |
+| `u32` | networkable id of the root of the vehicle the weapon is on, 0 if none |
+| `u32` | projectile id of the weapon's missile in flight, as in `ProjectileState`; 0 before the launch |
+| `Vec3` | eye: where the gunner's camera was |
+| `Vec3` | point: a point under the gunner's cursor, seen from the eye |
+
+- The source is the client's `TargetDirectionEvent` (`Game/GameEvents/TargetDirectionEvent.cpp:95-132`). The client
+  sends it from the TV picture while its player holds fire (`Menu/Bf2ObjectSelectionNode.cpp:101-137`): the eye is its
+  camera's position, the point is its cursor projected into the world. Nothing is sent while fire is not held, and
+  the missile then flies on to the last point. A bot's `SetTargetDirection` is reported the same way.
+- The values are the client's own, before the server casts the ray and places the target. Only finite ones with eye
+  and point apart are passed on.
+- **The eye says which moment the gunner saw.** A client draws the missile where it was some 0.1 s and more ago, so
+  the eye lies that far back on the missile's path. Events of one tick can hold several moments: a client sends in
+  packets.
+- The cursor's place in the picture is not in the event: it is the direction from eye to point in the client's camera,
+  which follows the missile's rotation of that moment with a lag of its own (`followStiffness`).
+- The tick is that of the state the server last sent. At most 64 events per tick; more are dropped.
 
 ## Hit/miss replay
 
@@ -1588,6 +1615,7 @@ and a separate adapter object, so no retail vtable or layout changes. Every addi
 | R7 | Client presentation: `sendHudEventRaw`, `sendRoundClock`, `issueSquadOrder` | `HudEventRaw`, `RoundClock`, `SquadOrder` |
 | R8 | Client resync: `resyncClient`, `resyncClientStatics` | `ResyncClient` |
 | R9 | Projectile replay: `activateProjectileOnClients` | the script member `game.activateProjectile` ([Host API, version 2](#host-api-version-2)) |
+| R10 | TV aim observer: `addTvAimObserver` | `TvAim` |
 
 **R4, the script-event observer.**
 
@@ -1625,6 +1653,12 @@ and no launcher, owner or camera is set. A client never detonates a networked pr
 (`GenericProjectile.cpp:572-573`, `958-959`). The method refuses a networkable id that is not a projectile, because
 a client that holds a non-projectile under it would abort. It lives in the extension's own code.
 
+**R10, the TV aim observer.** One call in `LPTargetComp::setTargetDirection`
+(`Game/Objects/Weapons/TargetComponents/LPTargetComp.cpp`), on the server and for TV-guided weapons only, before the
+aim point is placed. That method is where a client's `TargetDirectionEvent` and a bot's direction both arrive. The
+server keeps only where the ray ends, so without the observer the eye and the direction are lost. Read only: no weapon
+or object-lifetime calls inside the callback.
+
 Everything else the commands need has a typed path and no engine change: the console, chat, kick, object templates
 and the object manager, armour, transforms and physics, score fields and teams. `Ban` runs through the console,
 because the ban list is not reachable.
@@ -1639,6 +1673,7 @@ Measured on a 30 Hz server with bots:
   players. Pick a low rate (1 to 5 Hz) where the client does not animate.
 - **`AimStream`.** 50 bytes per living player per frame: about 96 KB/s for 64 players at 30 Hz.
 - **`WeaponFire`.** About 80 bytes per event, about 0.8 KB/s while one gun fires.
+- **`TvAim`.** 48 bytes per event, about 1.4 KB/s at 30 a second.
 - **Scripts.** QuickJS-NG adds about 1.2 MB to `libserverext.so` and no shared library.
 - **`ServerHealth`.** 79 bytes per 10 s. Measuring costs two clock reads per tick, well under a microsecond.
 - **`PlayerConnections`.** 17 bytes plus 40 per human player per 10 s. One call per player every 5 s; the engine
