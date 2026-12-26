@@ -1722,7 +1722,6 @@ private:
         TvAimEvent e;
         e.player = static_cast<int16_t>(id);
         e.rootNetId = netIdOf(rootOf(a.weapon));
-        e.projectileId = a.projectile ? wireIdOf(a.projectile) : 0;
         copyRaw(e.eye, a.start);
         copyRaw(e.point, a.end);
         std::vector<uint8_t> f;

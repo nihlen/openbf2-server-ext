@@ -672,13 +672,12 @@ Notes on single events:
 - The event's tick is the tick of the launch. The module sends it with its next tick's events.
 - At most 512 shooter-and-weapon aggregates per tick; more are dropped and counted in the module's stats line.
 
-**`TvAim`** (one per aim of a TV-guided weapon that reaches the server, 42 bytes with its sequence number and tick)
+**`TvAim`** (one per aim of a TV-guided weapon that reaches the server, 38 bytes with its sequence number and tick)
 
 | Type | Field |
 |---|---|
 | `i16` | player |
 | `u32` | networkable id of the root of the vehicle the weapon is on, 0 if none |
-| `u32` | projectile id of the weapon's missile in flight, as in `ProjectileState`; 0 before the launch |
 | `Vec3` | eye: where the gunner's camera was |
 | `Vec3` | point: a point under the gunner's cursor, seen from the eye |
 
@@ -686,6 +685,8 @@ Notes on single events:
   sends it from the TV picture while its player holds fire (`Menu/Bf2ObjectSelectionNode.cpp:101-137`): the eye is its
   camera's position, the point is its cursor projected into the world. Nothing is sent while fire is not held, and
   the missile then flies on to the last point. A bot's `SetTargetDirection` is reported the same way.
+- Which missile it steers follows from the player and the tick: a gunner has one in the air at a time. The launcher
+  itself forgets its missile a tick after the launch, so the event cannot name it.
 - The values are the client's own, before the server casts the ray and places the target. Only finite ones with eye
   and point apart are passed on.
 - **The eye says which moment the gunner saw.** A client draws the missile where it was some 0.1 s and more ago, so
@@ -1673,7 +1674,7 @@ Measured on a 30 Hz server with bots:
   players. Pick a low rate (1 to 5 Hz) where the client does not animate.
 - **`AimStream`.** 50 bytes per living player per frame: about 96 KB/s for 64 players at 30 Hz.
 - **`WeaponFire`.** About 80 bytes per event, about 0.8 KB/s while one gun fires.
-- **`TvAim`.** 48 bytes per event, about 1.4 KB/s at 30 a second.
+- **`TvAim`.** 44 bytes per event, about 1.3 KB/s at 30 a second.
 - **Scripts.** QuickJS-NG adds about 1.2 MB to `libserverext.so` and no shared library.
 - **`ServerHealth`.** 79 bytes per 10 s. Measuring costs two clock reads per tick, well under a microsecond.
 - **`PlayerConnections`.** 17 bytes plus 40 per human player per 10 s. One call per player every 5 s; the engine

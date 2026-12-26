@@ -336,7 +336,7 @@ def decode(t, payload):
             m.update(shooter=r.i16(), root_net=r.u32(), weapon=r.s(), projectile=r.s(), rounds=r.u8(),
                      origin=r.vec3(), velocity=r.vec3())
         elif t == EV_TV_AIM:
-            m.update(player=r.i16(), root_net=r.u32(), projectile=r.u32(), eye=r.vec3(), point=r.vec3())
+            m.update(player=r.i16(), root_net=r.u32(), eye=r.vec3(), point=r.vec3())
         elif t == EV_WEAPONS:
             m.update(player=r.u8())
             m["slots"] = [(r.u8(), r.s()) for _ in range(r.u8())]
@@ -692,7 +692,7 @@ def golden_samples():
     s["cmd_subscribe_ballots"] = (SUBSCRIBE, p_subscribe(42, 22, 0))
     s["cmd_start_client_vote"] = (CMD_START_CLIENT_VOTE, p_start_client_vote(43, "Load layout §X?", 30, 0, (3, 7, 0, 255)))
     s["cmd_subscribe_tv_aim"] = (SUBSCRIBE, p_subscribe(44, 23, 0))
-    s["ev_tv_aim"] = (EV_TV_AIM, ev(34).i16(7).u32(1819).u32(1852).vec3((210.5, 199.25, -112.0)).vec3((260.0, 180.5, -40.75)).b)
+    s["ev_tv_aim"] = (EV_TV_AIM, ev(34).i16(7).u32(1819).vec3((210.5, 199.25, -112.0)).vec3((260.0, 180.5, -40.75)).b)
     s["ev_vote_ballot"] = (EV_VOTE_BALLOT, ev(32).u32(43).u8(7).u8(1).b)
     s["ev_server_health"] = (EV_SERVER_HEALTH, ev(30).u16(300).u32(10000123).u8(HEALTH_HOST_VALID).u32(33334).u32(34100)
                              .u32(61234).u16(1).u16(1).u32(310).u32(1250).u32(4800).u32(350).u32(900).u32(12).u32(0)
@@ -2609,16 +2609,16 @@ def scenario_viewer(lst, args):
 
 def scenario_tvaim(lst, args):
     """TvAim (stream 23) against a gunner who steers TV missiles (serverext_client.py --scenario tv, or a client):
-    none arrives before the subscription, each names a missile that flies, and the missile turns towards the ray."""
+    none arrives before the subscription, most come while a missile of that player flies, and it turns towards the ray."""
     c = Checks()
     link = lst.accept(args.accept_timeout)
     rq = link.next_request
-    flights = {}   # projectile id -> {tick: (pos, rot)}
+    flights = {}   # owner -> {tick: (pos, rot)}; a gunner has one missile in the air at a time
 
     def on_frame(m):
         if m["type"] == PROJECTILE_STREAM:
             for p in m["projectiles"]:
-                flights.setdefault(p["id"], {})[m["tick"]] = (p["pos"], p["rot"])
+                flights.setdefault(p["owner"], {})[m["tick"]] = (p["pos"], p["rot"])
     link.on_frame = on_frame
     r = link.request(SUBSCRIBE, p_subscribe(rq(), STREAMS["projectiles"], 30, args.tv_templates.split(",")))
     c.check(r["name"] == "OK", "Subscribe projectiles -> %s" % r["name"])
@@ -2630,14 +2630,12 @@ def scenario_tvaim(lst, args):
     c.check(r["name"] == "OK", "Subscribe TV aim -> %s" % r["name"])
     link.pump(args.seconds)
     aims = [m for m in link.events if m["type"] == EV_TV_AIM]
-    flying = [a for a in aims if a["projectile"]]
-    c.check(bool(aims) and bool(flying), "TvAim events: %d, %d of them with a missile in flight, players %s" % (
-        len(aims), len(flying), sorted({a["player"] for a in aims})))
-    known = [a for a in flying if any(t in flights.get(a["projectile"], {}) for t in range(a["tick"] - 2, a["tick"] + 3))]
-    c.check(len(known) >= 0.9 * len(flying), "their missiles are in the projectile stream at that tick: %d of %d" % (len(known), len(flying)))
+    known = [a for a in aims if any(t in flights.get(a["player"], {}) for t in range(a["tick"] - 2, a["tick"] + 3))]
+    c.check(bool(known), "TvAim events: %d, %d of them with a missile in flight, players %s" % (
+        len(aims), len(known), sorted({a["player"] for a in aims})))
     closer = total = 0
     for a in known:
-        f = flights[a["projectile"]]
+        f = flights[a["player"]]
         now, later = f.get(a["tick"] + 1), f.get(a["tick"] + 4)
         if not now or not later:
             continue

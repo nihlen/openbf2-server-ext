@@ -2140,7 +2140,7 @@ void testGolden()
     encodeVoteBallot(mine["ev_vote_ballot"], 32, 10, 43, 7, 1);
     {
         TvAimEvent e;
-        e.player = 7; e.rootNetId = 1819; e.projectileId = 1852;
+        e.player = 7; e.rootNetId = 1819;
         set3(e.eye, 210.5f, 199.25f, -112.0f);
         set3(e.point, 260.0f, 180.5f, -40.75f);
         encodeTvAim(mine["ev_tv_aim"], 34, 10, e);

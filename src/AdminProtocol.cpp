@@ -114,7 +114,7 @@ AimState::AimState() : player(0), flags(0)
     zero3(cameraPos); zero3(cameraRot); zero3(weaponPos); zero3(weaponRot);
 }
 
-TvAimEvent::TvAimEvent() : player(-1), rootNetId(0), projectileId(0)
+TvAimEvent::TvAimEvent() : player(-1), rootNetId(0)
 {
     for (int k = 0; k < 3; ++k)
         eye[k] = point[k] = 0.0f;
@@ -936,7 +936,6 @@ void encodeTvAim(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const T
     beginEvent(w, EvTvAim, seq, tick);
     w.i16(e.player);
     w.u32(e.rootNetId);
-    w.u32(e.projectileId);
     writeVec3(w, e.eye);
     writeVec3(w, e.point);
     w.finish();

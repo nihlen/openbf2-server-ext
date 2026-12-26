@@ -416,7 +416,6 @@ struct TvAimEvent
 {
     int16_t player;
     uint32_t rootNetId;      // the vehicle the weapon is on
-    uint32_t projectileId;   // its missile in flight, as in ProjectileState; 0 before the launch
     float eye[3], point[3];
     TvAimEvent();
 };
