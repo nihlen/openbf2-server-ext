@@ -54,6 +54,7 @@ enum Type : uint16_t
     EvWeaponFire = 0x1217, EvWeapons = 0x1218, EvProjectileCollision = 0x1219, EvProjectileTrace = 0x121A,
     EvVoteResult = 0x121B, EvScriptFinished = 0x121C, EvScriptEvent = 0x121D, EvServerHealth = 0x121E,
     EvPlayerConnections = 0x121F, EvVoteBallot = 0x1220, EvTvAim = 0x1221,
+    EvSpotted = 0x1222, EvRadio = 0x1223,
     // commands
     CmdConsole = 0x1301, CmdSay = 0x1302, CmdTeleport = 0x1303, CmdSetHealth = 0x1304, CmdKillPlayer = 0x1305,
     CmdSetTeam = 0x1306, CmdSetScore = 0x1307, CmdRank = 0x1308, CmdMedal = 0x1309, CmdGameEvent = 0x130A,
@@ -95,7 +96,8 @@ enum Stream : uint8_t
     StreamDamageEvents = 16, StreamProjectileEvents = 17, StreamWeaponFireEvents = 18, StreamWeaponEvents = 19,
     StreamProjectileReplay = 20, StreamServerHealth = 21,
     StreamVoteBallots = 22,  // VoteBallot; its Ok also means StartClientVote exists (docs/admin-channel.md "Server votes")
-    StreamTvAim = 23
+    StreamTvAim = 23,
+    StreamRadio = 24         // Spotted and Radio
 };
 
 // ObjectRef kinds.
@@ -420,6 +422,15 @@ struct TvAimEvent
     TvAimEvent();
 };
 
+// A player's spot as the server relays it (docs/admin-channel.md "Spotted").
+struct SpottedEventData
+{
+    uint8_t player;
+    uint32_t targetNetId;    // the root of what was spotted, 0 for a place on the ground
+    float x, z;
+    SpottedEventData();
+};
+
 void encodeGameStateEvent(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const GameState& g, uint8_t previous);
 void encodeRoundStart(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const std::string& map,
                       const std::string& mode, const int32_t tickets[2]);
@@ -452,6 +463,8 @@ void encodeBot(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, uint8_t p
                uint32_t connection);
 void encodeWeaponFire(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const WeaponFireEvent& e);
 void encodeTvAim(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const TvAimEvent& e);
+void encodeSpotted(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, const SpottedEventData& e);
+void encodeRadio(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, uint8_t player, uint8_t message, uint8_t channel);
 void encodeWeapons(std::vector<uint8_t>& out, uint32_t seq, uint32_t tick, uint8_t player,
                    const std::vector<WeaponSlot>& slots);
 // VoteResult. outcome: 1 passed, 2 failed, 3 cancelled by CancelVote, 4 cancelled by a level unload,

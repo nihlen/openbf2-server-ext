@@ -76,6 +76,8 @@ const float kTraceCandidateRange = 1000.0f;   // vehicles this close at launch a
 const float kTraceTargetRange = 150.0f;       // and kept as targets when they come this close
 const size_t kTraceTailSamples = 15;          // samples kept after the first collision
 const size_t kMaxTvAimsPerTick = 64;      // TvAim events; a client sends a few, more are dropped and counted
+const size_t kMaxRadioPerTick = 64;       // Spotted and Radio events; more are dropped and counted
+const int kPlayerRadioType = 3;           // RadioMessageReceivedEvent type of a player's message; 0 is the server's own
 const float kTickSeconds = 1.0f / 30.0f;
 const unsigned int kCachedObjectFlag = 0x20;
 const uint32_t kNoNetIdBase = 0x10000;
@@ -193,6 +195,7 @@ class Admin : public AdminChannel,
               public IServerExtension::IProjectileObserver,
               public IServerExtension::IProjectileCollisionObserver,
               public IServerExtension::ITvAimObserver,
+              public IServerExtension::ISpotObserver,
               public script::World
 {
 public:
@@ -202,9 +205,10 @@ public:
           m_tick(0), m_lastStatus(-2), m_lastBeginRound(-2), m_cpsScanned(false), m_lastCpScan(0), m_damageEvents(false),
           m_projectileEvents(false), m_fireEvents(false), m_weaponEvents(false), m_healthEvents(false),
           m_ballotEvents(false), m_firesDropped(0), m_tvAimEvents(false), m_tvAimsThisTick(0), m_tvAimsDropped(0),
+          m_radioEvents(false), m_radioThisTick(0), m_radioDropped(0),
           m_replay(false),
           m_collisionsThisTick(0), m_collisionsDropped(0), m_tracesSent(0), m_tracesSkipped(0), m_r4(false),
-          m_voteHook(false), m_voteRequest(0), m_voteReposts(0), m_selfPost(-1), m_selfSeen(false),
+          m_networkHook(false), m_voteRequest(0), m_voteReposts(0), m_selfPost(-1), m_selfSeen(false),
           m_scripts(this), m_scriptEventsDropped(0), m_seatPrefCount(0), m_seatDelays(0), m_seatProbes(0),
           m_eventsSent(0), m_eventsDropped(0), m_commands(0)
     {
@@ -261,23 +265,24 @@ public:
         }
         const bool statusOk = m_em->registerEventHandler(ECGameLogic, this, 0);
         const bool hudOk = m_em->registerEventHandler(ECHud, this, 0);
-        m_voteHook = m_em->registerEventHandler(ECNetwork, this, 0);
+        m_networkHook = m_em->registerEventHandler(ECNetwork, this, 0);
         const bool damageOk = m_ext->addDamageObserver(this);
         const bool projectileOk = m_ext->addProjectileObserver(this);
         const bool collisionOk = m_ext->addProjectileCollisionObserver(this);
         const bool tvAimOk = m_ext->addTvAimObserver(this);
+        const bool spotOk = m_ext->addSpotObserver(this);
         char buf[512];
         std::snprintf(buf, sizeof(buf),
                       "admin channel: protocol v%u, dial %s:%d, server id '%s', TLS %s, identity %d, console %d, objects %d, "
                       "scripts %d (API %u), queue %d bytes; R4 1, status hook %d, unload hook %d, damage %d, projectile %d, "
-                      "collision %d, TV aim %d, vote hook %d",
+                      "collision %d, TV aim %d, spot %d, chat and radio hook %d",
                       static_cast<unsigned>(kVersion), m_config.adminHost.c_str(), m_config.adminPort,
                       m_config.adminServerId.c_str(), m_config.adminTls ? "1.3 (pinned)" : "off (loopback test)",
                       m_config.adminIdentity() ? 1 : 0, m_config.adminAllowConsole ? 1 : 0,
                       m_config.adminAllowObjects ? 1 : 0, m_config.adminAllowScripts ? 1 : 0,
                       static_cast<unsigned>(script::kApiVersion), m_config.adminQueueBytes, statusOk ? 1 : 0,
                       hudOk ? 1 : 0, damageOk ? 1 : 0, projectileOk ? 1 : 0, collisionOk ? 1 : 0,
-                      tvAimOk ? 1 : 0, m_voteHook ? 1 : 0);
+                      tvAimOk ? 1 : 0, spotOk ? 1 : 0, m_networkHook ? 1 : 0);
         m_describe = buf;
         return true;
     }
@@ -292,6 +297,7 @@ public:
         m_tick = tick;
         m_collisionsThisTick = 0;
         m_tvAimsThisTick = 0;
+        m_radioThisTick = 0;
         processCommands();
         if (!m_resyncStatics.empty())   // with or without a link: a resync that has begun is finished
             sendResyncStatics();
@@ -747,12 +753,13 @@ private:
     {
         const double seconds = kStatsPeriodTicks / 30.0;
         const script::Stats scripts = m_scripts.takeStats();
-        logf("tick %lu: admin: session %u, events %llu sent %llu dropped, commands %llu; B/s events %.0f (fire %.0f) replies %.0f players %.0f vehicles %.0f projectiles %.0f game %.0f aim %.0f; fires dropped %llu; TV aims dropped %llu; collisions dropped %llu, traces %llu sent %llu not traced; scripts %u running, %llu calls, CPU (us) %.1f per call, %llu worst tick, %llu log lines and %llu events dropped; admin cost (us) p50 %.0f p99 %.0f max %.0f",
+        logf("tick %lu: admin: session %u, events %llu sent %llu dropped, commands %llu; B/s events %.0f (fire %.0f) replies %.0f players %.0f vehicles %.0f projectiles %.0f game %.0f aim %.0f; fires dropped %llu; TV aims dropped %llu; radio dropped %llu; collisions dropped %llu, traces %llu sent %llu not traced; scripts %u running, %llu calls, CPU (us) %.1f per call, %llu worst tick, %llu log lines and %llu events dropped; admin cost (us) p50 %.0f p99 %.0f max %.0f",
              m_tick, m_session, static_cast<unsigned long long>(m_eventsSent), static_cast<unsigned long long>(m_eventsDropped),
              static_cast<unsigned long long>(m_commands), m_bytes[CatEvents] / seconds, m_bytes[CatFire] / seconds,
              m_bytes[CatReplies] / seconds, m_bytes[CatPlayers] / seconds, m_bytes[CatVehicles] / seconds,
              m_bytes[CatProjectiles] / seconds, m_bytes[CatGame] / seconds, m_bytes[CatAim] / seconds,
              static_cast<unsigned long long>(m_firesDropped), static_cast<unsigned long long>(m_tvAimsDropped),
+             static_cast<unsigned long long>(m_radioDropped),
              static_cast<unsigned long long>(m_collisionsDropped),
              static_cast<unsigned long long>(m_tracesSent), static_cast<unsigned long long>(m_tracesSkipped),
              static_cast<unsigned>(m_scripts.count()), static_cast<unsigned long long>(scripts.calls),
@@ -768,6 +775,7 @@ private:
         m_scriptEventsDropped = 0;
         m_firesDropped = 0;
         m_tvAimsDropped = 0;
+        m_radioDropped = 0;
         m_collisionsDropped = m_tracesSent = m_tracesSkipped = 0;
         for (int i = 0; i < kCategories; ++i)
             m_bytes[i] = 0;
@@ -1115,7 +1123,7 @@ private:
         for (int i = 0; i <= StreamAim; ++i)
             m_streams[i] = StreamSub();
         m_damageEvents = m_projectileEvents = m_fireEvents = m_weaponEvents = m_healthEvents = m_ballotEvents = false;
-        m_tvAimEvents = false;
+        m_tvAimEvents = m_radioEvents = false;
         for (int i = 0; i < 256; ++i)
             m_connections[i].reset();
         m_projectileEventFilters.clear();
@@ -1727,6 +1735,63 @@ private:
         std::vector<uint8_t> f;
         encodeTvAim(f, ++m_seq, tickNumber(), e);
         event(f);
+    }
+
+    // A spot, from a client's event or the bot channel. A client chooses the target and the place; who spots is its
+    // connection's player. A spot the server posted for a bot has no connection and names the bot's soldier.
+    virtual void onSpotted(const IServerExtension::SpotInfo& s)
+    {
+        if (!m_session || !m_radioEvents || !std::isfinite(s.x) || !std::isfinite(s.z))
+            return;
+        world::IPlayer* p = 0;
+        if (s.connectionId >= 0)
+        {
+            IClientConnection* c = m_server->getConnection(s.connectionId);
+            p = c ? c->getPlayer() : 0;
+        }
+        else if (IObject* soldier = s.spotterNetId ? m_game->getObjectFromNetworkableId(s.spotterNetId) : 0)
+            p = playerOfSoldier(soldier);
+        if (!p || p->getId() < 0 || p->getId() > 255 || !takeRadio())
+            return;
+        SpottedEventData e;
+        e.player = static_cast<uint8_t>(p->getId());
+        e.targetNetId = s.targetNetId ? netIdOf(rootOf(m_game->getObjectFromNetworkableId(s.targetNetId))) : 0;
+        e.x = s.x;
+        e.z = s.z;
+        std::vector<uint8_t> f;
+        encodeSpotted(f, ++m_seq, tickNumber(), e);
+        event(f);
+    }
+
+    // A player's radio message. The sender a client writes in its message is not read: the connection says who it is,
+    // and the engine names the player itself in a message it posts for one (a bot's, or an automatic one).
+    void radioEvent(const RadioMessageReceivedEvent* e)
+    {
+        if (!m_session || !m_radioEvents || e->m_type != kPlayerRadioType)
+            return;
+        int id = e->m_senderId;
+        if (e->m_connectionId != kServerConnection)
+        {
+            IClientConnection* c = m_server->getConnection(e->m_connectionId);
+            world::IPlayer* p = c ? c->getPlayer() : 0;
+            id = p ? p->getId() : -1;
+        }
+        if (id < 0 || id > 255 || !takeRadio())
+            return;
+        std::vector<uint8_t> f;
+        encodeRadio(f, ++m_seq, tickNumber(), static_cast<uint8_t>(id), e->m_messageId, clampU8(e->m_channel));
+        event(f);
+    }
+
+    bool takeRadio()
+    {
+        if (m_radioThisTick >= kMaxRadioPerTick)
+        {
+            ++m_radioDropped;
+            return false;
+        }
+        ++m_radioThisTick;
+        return true;
     }
 
     static void copyRaw(float out[3], const float in[3])
@@ -2754,7 +2819,7 @@ private:
 
     void startVote(const Command& c, const vote::Params& p)
     {
-        if (!m_voteHook)
+        if (!m_networkHook)
         {
             error(c.requestId, ErrUnavailable, "the module could not listen for ballots");
             return;
@@ -2904,6 +2969,7 @@ private:
     // are server-message rows.
     void onRadio(const RadioMessageReceivedEvent* e)
     {
+        radioEvent(e);
         if (!m_vote.running())
             return;
         const int connection = e->m_connectionId;
@@ -3003,6 +3069,8 @@ private:
             m_ballotEvents = true;
         else if (c.target == StreamTvAim)
             m_tvAimEvents = true;
+        else if (c.target == StreamRadio)
+            m_radioEvents = true;
         else
         {
             StreamSub& s = m_streams[c.target];
@@ -3051,6 +3119,8 @@ private:
             m_ballotEvents = false;
         else if (c.target == StreamTvAim)
             m_tvAimEvents = false;
+        else if (c.target == StreamRadio)
+            m_radioEvents = false;
         else if (c.target >= StreamPlayers && c.target <= StreamAim)
             m_streams[c.target] = StreamSub();
         else
@@ -3654,6 +3724,9 @@ private:
     bool m_tvAimEvents;
     size_t m_tvAimsThisTick;
     uint64_t m_tvAimsDropped;
+    bool m_radioEvents;
+    size_t m_radioThisTick;
+    uint64_t m_radioDropped;
     WeaponTrack m_weaponTracks[256];
     std::vector<AimState> m_aims;
     bool m_replay;                              // stream 20
@@ -3664,7 +3737,7 @@ private:
     bool m_r4;
 
     // Server votes.
-    bool m_voteHook;            // the ECNetwork listener (chat rows and ballots) is registered
+    bool m_networkHook;            // the ECNetwork listener (chat rows and ballots) is registered
     vote::Box m_vote;
     uint32_t m_voteRequest;     // the StartVote that started the running vote
     int m_voteReposts;

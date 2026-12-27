@@ -796,6 +796,7 @@ std::vector<Case> validCommands()
     w.u32(53); w.str("Load layout 'Tower run'?"); w.u16(30); w.u8(0); w.u8(4); w.u8(3); w.u8(7); w.u8(0); w.u8(255); CASE(CmdStartClientVote);
     w.u32(54); w.str("q"); w.u16(5); w.u8(2); w.u8(0); CASE(CmdStartClientVote);
     w.u32(55); w.u8(StreamTvAim); w.u8(0); w.u8(0); CASE(MsgSubscribe);
+    w.u32(56); w.u8(StreamRadio); w.u8(0); w.u8(0); CASE(MsgSubscribe);
 #undef CASE
     return cs;
 }
@@ -867,6 +868,8 @@ void testCommandParsing()
         CHECK(c2.requestId == 54 && c2.seconds == 5 && c2.target == 2 && c2.players.empty());
         CHECK(parseCommand(cs[54].type, &cs[54].payload[0], cs[54].payload.size(), c2, 0));
         CHECK(c2.requestId == 55 && c2.target == StreamTvAim && c2.filters.empty());
+        CHECK(parseCommand(cs[55].type, &cs[55].payload[0], cs[55].payload.size(), c2, 0));
+        CHECK(c2.requestId == 56 && c2.target == StreamRadio && c2.filters.empty());
     }
     // Bad values: well-formed, so Error 7 for that request, not a framing error.
     struct Bad { uint16_t type; std::vector<uint8_t> payload; };
@@ -883,8 +886,9 @@ void testCommandParsing()
     w.u32(1); w.u8(StreamAim); w.u8(5); w.u8(1); w.str("x"); BAD(MsgSubscribe);               // aim takes no filter
     w.u32(1); w.u8(StreamWeaponEvents); w.u8(0); w.u8(1); w.str("x"); BAD(MsgSubscribe);      // weapons takes none
     w.u32(1); w.u8(StreamProjectileReplay); w.u8(0); w.u8(0); BAD(MsgSubscribe);              // replay needs a filter
-    w.u32(1); w.u8(24); w.u8(0); w.u8(0); BAD(MsgSubscribe);                                  // unknown event stream
+    w.u32(1); w.u8(25); w.u8(0); w.u8(0); BAD(MsgSubscribe);                                  // unknown event stream
     w.u32(1); w.u8(StreamTvAim); w.u8(0); w.u8(1); w.str("x"); BAD(MsgSubscribe);             // TV aims take no filter
+    w.u32(1); w.u8(StreamRadio); w.u8(0); w.u8(1); w.str("x"); BAD(MsgSubscribe);             // radio takes no filter
     w.u32(1); w.u8(StreamVoteBallots); w.u8(0); w.u8(1); w.str("x"); BAD(MsgSubscribe);       // ballots take no filter
     w.u32(1); w.u8(StreamServerHealth); w.u8(0); w.u8(1); w.str("x"); BAD(MsgSubscribe);      // health takes no filter
     w.u32(1); w.str(""); BAD(CmdConsole);
@@ -1965,7 +1969,7 @@ void testGolden()
 {
     const std::string path = std::string(SERVEREXT_FIXTURES) + "/admin-v1-golden.txt";
     std::map<std::string, std::vector<uint8_t> > golden = readGolden(path);
-    CHECK(golden.size() == 95);
+    CHECK(golden.size() == 98);
     if (golden.empty())
     {
         std::printf("  no golden fixtures at %s\n", path.c_str());
@@ -2146,6 +2150,12 @@ void testGolden()
         encodeTvAim(mine["ev_tv_aim"], 34, 10, e);
     }
     {
+        SpottedEventData e;
+        e.player = 7; e.targetNetId = 1819; e.x = 210.5f; e.z = -112.0f;
+        encodeSpotted(mine["ev_spotted"], 35, 10, e);
+    }
+    encodeRadio(mine["ev_radio"], 36, 10, 7, 117, 1);
+    {
         std::vector<std::pair<uint32_t, std::string> > scripts;
         scripts.push_back(std::make_pair(7u, std::string("nasa")));
         scripts.push_back(std::make_pair(9u, std::string("dance")));
@@ -2198,8 +2208,9 @@ void testGolden()
         CHECK(ok);
         parsed[it->first] = c;
     }
-    CHECK(parsed.size() == 44);
+    CHECK(parsed.size() == 45);
     Command c;
+    c = parsed["cmd_subscribe_radio"]; CHECK(c.type == MsgSubscribe && c.requestId == 45 && c.target == StreamRadio && c.filters.empty());
     c = parsed["cmd_subscribe_tv_aim"]; CHECK(c.type == MsgSubscribe && c.requestId == 44 && c.target == StreamTvAim && c.filters.empty());
     c = parsed["cmd_subscribe_ballots"]; CHECK(c.type == MsgSubscribe && c.requestId == 42 && c.target == StreamVoteBallots && c.filters.empty());
     c = parsed["cmd_start_client_vote"];

@@ -491,7 +491,7 @@ cleared wreck, or a vehicle waiting for its spawner).
 |---|---|
 | `u32` | request id |
 | `u8` | stream, below |
-| `u8` | rate, Hz, 1..30 (ignored for streams 16 to 23) |
+| `u8` | rate, Hz, 1..30 (ignored for streams 16 to 24) |
 | `u8` | filters F (at most 64) |
 | F × string | template names, 1-256 bytes each, compared without case |
 
@@ -510,6 +510,7 @@ cleared wreck, or a vehicle waiting for its spawner).
 | 21 | `ServerHealth` and `PlayerConnections` events | none |
 | 22 | `VoteBallot` events | none |
 | 23 | `TvAim` events | none |
+| 24 | `Spotted` and `Radio` events | none |
 
 - Streams 1 to 5 are state streams with a rate. The module sends a frame every `round(30 / rate)` ticks.
 - Streams 16 to 20 switch on event types that are off by default because of their volume. Every hit is one
@@ -520,6 +521,8 @@ cleared wreck, or a vehicle waiting for its spawner).
   the same reason. Its `Ok` also tells the client that the module has `StartClientVote`.
 - Stream 23 switches on `TvAim`, one per aim a TV gunner's client sends. An older module answers `Error` 7 and keeps
   the link.
+- Stream 24 switches on `Spotted` and `Radio`: what players say with the radio menu. An older module answers `Error` 7
+  and keeps the link.
 - A new `Subscribe` for a stream replaces the old one.
 - Subscribing to stream 19 reports every player's weapons at once.
 
@@ -580,6 +583,8 @@ engine's script event with that id.
 | `0x121F` | PlayerConnections | [Server health](#server-health); only while subscribed (stream 21) | the engine's per-connection statistics |
 | `0x1220` | VoteBallot | `u32` request id of the vote, `u8` player, `u8` choice (1 yes, 2 no, 0 the ballot no longer counts); only while subscribed (stream 22) | [Server votes](#server-votes) |
 | `0x1221` | TvAim | below; only while subscribed (stream 23) | the engine's TV aim observer |
+| `0x1222` | Spotted | below; only while subscribed (stream 24) | the engine's spot observer |
+| `0x1223` | Radio | below; only while subscribed (stream 24) | the engine's radio-message event (`ECNetwork` 13) |
 
 Notes on single events:
 
@@ -695,6 +700,42 @@ Notes on single events:
 - The cursor's place in the picture is not in the event: it is the direction from eye to point in the client's camera,
   which follows the missile's rotation of that moment with a lag of its own (`followStiffness`).
 - The tick is that of the state the server last sent. At most 64 events per tick; more are dropped.
+
+**`Spotted`** (one per spot of a player that reaches the server)
+
+| Type | Field |
+|---|---|
+| `u8` | player |
+| `u32` | networkable id of the root of what was spotted, 0 for a place on the ground |
+| `f32` | world x of the marker |
+| `f32` | world z of the marker |
+
+- The source is the client's `SpottedEvent` (`Game/GameEvents/SpottedEvent.cpp:60-81`). A client sends one when its
+  player clicks "Spotted" in the radio menu with an enemy or a place on the ground under the crosshair, unless the
+  radio's spam filter stops it (`Menu/BF2HudManagerSpotted.cpp:43`). A bot's `Spot` is reported the same way.
+- The player is the one of the connection the event came on. The target and the place are the client's own; a place
+  that is not finite is not passed on.
+- **Only the click is known.** Opening the radio menu sends nothing, so neither does a menu that is closed again.
+- The client sends its radio message with the spot, so a `Radio` of the same player comes within a tick or two of it,
+  before or after. A click with nothing but sky under the crosshair sends the radio message alone.
+
+**`Radio`** (one per radio message of a player)
+
+| Type | Field |
+|---|---|
+| `u8` | player |
+| `u8` | message: its id, below |
+| `u8` | channel, the engine's `TargetChannel` (`Game/IGame.h`): 1 the team, 3 the squad, 10 teammates nearby, 11 the vehicle, 14 one player |
+
+- Messages of type 3 only, which are the players'. The server's own announcements (type 0) are not passed on.
+- The player is the one of the connection. In a message the engine posts itself, for a bot or an automatic one, it is
+  the player the engine names.
+- **A message's id is its place among the server's voice messages**, counted from 0 in the order the mod's
+  `Common/Sound/VoiceMessages.con` registers them (`Game/GameLogic/VoiceMessages.cpp:99-109`). In the mod `bf2`: 112
+  roger that, 113 negative, 114 thank you, 115 sorry, 116 to 126 spotted (117 a helicopter, 121 a jet, 126 anything
+  else), 129 pick me up, 130 get in, 135 medic, 136 backup, 138 need ammo, 139 need repairs, 140 bail out, 141 go go
+  go, 143 follow me. A mod with other voice messages numbers them differently.
+- `Spotted` and `Radio` together: at most 64 per tick; more are dropped and counted in the module's stats line.
 
 ## Hit/miss replay
 
@@ -1675,6 +1716,7 @@ Measured on a 30 Hz server with bots:
 - **`AimStream`.** 50 bytes per living player per frame: about 96 KB/s for 64 players at 30 Hz.
 - **`WeaponFire`.** About 80 bytes per event, about 0.8 KB/s while one gun fires.
 - **`TvAim`.** 44 bytes per event, about 1.3 KB/s at 30 a second.
+- **`Spotted`** is 27 bytes and **`Radio`** 17, a few a minute per player: the game's spam filter limits them.
 - **Scripts.** QuickJS-NG adds about 1.2 MB to `libserverext.so` and no shared library.
 - **`ServerHealth`.** 79 bytes per 10 s. Measuring costs two clock reads per tick, well under a microsecond.
 - **`PlayerConnections`.** 17 bytes plus 40 per human player per 10 s. One call per player every 5 s; the engine
